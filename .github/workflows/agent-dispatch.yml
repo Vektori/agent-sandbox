@@ -52,6 +52,9 @@ jobs:
        github.event.issue.pull_request == null)
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # ROUTINE_TOKEN on environmentin "routine" secret, ja environment sallii vain main-haaran.
+    # Claude Appilla on workflows-kirjoitusoikeus: agentin haaraan pushaama workflow ei näe tokenia.
+    environment: routine
     # Job-tason ryhmä: vain käynnistyvät dispatch-jobit kilpailevat jonopaikasta.
     # GitHub korvaa jonossa odottavan jobin uudemmalla; korvattu olisi joka tapauksessa saanut 404:n.
     concurrency:
