@@ -1,0 +1,232 @@
+# Deterministinen dispatcher, ei LLM:ää:
+# - issues/labeled: omistajan lisäämä agent-ready -> claim -> Claude-routinen /fire
+# - schedule 00.00 UTC: vanhin omistajan agent-night-issue -> claim -> /fire
+# - schedule tunneittain: yli 3 h vanhat agent-working-kortit -> needs-human
+# GITHUB_TOKENin tekemät label-muutokset eivät käynnistä uusia workflow-ajoja.
+# Huom: GitHub poistaa julkisen repon ajastetut workflow't käytöstä 60 päivän hiljaisuuden jälkeen.
+name: agent-dispatch
+
+on:
+  issues:
+    types: [labeled]
+  schedule:
+    - cron: '0 0 * * *'    # yöjono: klo 02 Helsingin talviaikaa, klo 03 kesäaikaa
+    - cron: '17 * * * *'   # jumiin jääneiden korttien siivous
+
+permissions:
+  issues: write
+  contents: read
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  REPO: ${{ github.repository }}
+  OWNER: ${{ github.repository_owner }}
+
+jobs:
+  sweep:
+    if: github.event_name == 'schedule' && github.event.schedule == '17 * * * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Siirrä yli 3 h vanhat agent-working-kortit needs-humaniin
+        run: |
+          set -euo pipefail
+          # updated_at on ajon alun arvo (dispatcherin kommentti); raja on väljä, jotta pitkä tiimi-ajo ei osu siihen.
+          cutoff=$(date -u -d '3 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          stale=$(gh api --paginate "repos/${REPO}/issues?state=open&labels=agent-working&per_page=100" \
+            --jq ".[] | select(.pull_request == null) | select(.updated_at < \"${cutoff}\") | .number")
+          for n in $stale; do
+            gh api -X DELETE "repos/${REPO}/issues/${n}/labels/agent-working" > /dev/null || true
+            gh api -X POST "repos/${REPO}/issues/${n}/labels" -f "labels[]=needs-human" > /dev/null || true
+            printf '## Estetty toimenpide\nAjo keskeytyi: label agent-working oli päällä yli 3 tuntia ilman issuen päivityksiä. Avaa ajon linkki (dispatcherin aiempi kommentti) ja varmista, että ajo on päättynyt, ennen kuin lisäät agent-readyn uudelleen. Muuten samaan haaraan voi syntyä kaksi rinnakkaista ajoa.\n' > stale.md
+            gh api -X POST "repos/${REPO}/issues/${n}/comments" -F body=@stale.md > /dev/null || true
+          done
+
+  dispatch:
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '0 0 * * *') ||
+      (github.event_name == 'issues' &&
+       github.event.label.name == 'agent-ready' &&
+       github.event.sender.login == github.repository_owner &&
+       github.event.issue.state == 'open' &&
+       github.event.issue.pull_request == null)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Job-tason ryhmä: vain käynnistyvät dispatch-jobit kilpailevat jonopaikasta.
+    # GitHub korvaa jonossa odottavan jobin uudemmalla; korvattu olisi joka tapauksessa saanut 404:n.
+    concurrency:
+      group: agent-issue-${{ github.event.issue.number || 'night' }}
+      cancel-in-progress: false
+    steps:
+      - name: Valitse issue
+        id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ISSUE: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT_NAME}" = "issues" ]; then
+            echo "issue=${EVENT_ISSUE}" >> "$GITHUB_OUTPUT"
+            echo "label=agent-ready" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          n=$(gh api "repos/${REPO}/issues?state=open&labels=agent-night&sort=created&direction=asc&per_page=100" \
+            --jq '[.[] | select(.pull_request == null) | select(([.labels[].name] | index("agent-working")) == null) | select(([.labels[].name] | index("agent-ready")) == null)] | .[0].number // empty')
+          if [ -z "${n}" ]; then
+            echo "Yöjono on tyhjä."
+            exit 0
+          fi
+          echo "issue=${n}" >> "$GITHUB_OUTPUT"
+          echo "label=agent-night" >> "$GITHUB_OUTPUT"
+
+      - name: Claim (poista käynnistyslabel, lisää agent-working)
+        id: claim
+        if: steps.select.outputs.issue != ''
+        env:
+          ISSUE: ${{ steps.select.outputs.issue }}
+          LABEL: ${{ steps.select.outputs.label }}
+        run: |
+          set -euo pipefail
+          # Hylkäys: poista käynnistyslabel (jotta yöjono ei jumiudu), kommentoi, älä käynnistä.
+          reject() {
+            gh api -X DELETE "repos/${REPO}/issues/${ISSUE}/labels/${LABEL}" > /dev/null || true
+            printf '%s\n' "$1" > reject.md
+            gh api -X POST "repos/${REPO}/issues/${ISSUE}/comments" -F body=@reject.md > /dev/null || true
+            echo "claimed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
+          # 1) Edellinen ajo on yhä käynnissä -> ei toista ajoa samalle issuelle.
+          labels=$(gh api "repos/${REPO}/issues/${ISSUE}" --jq '[.labels[].name] | join(",")')
+          case ",${labels}," in
+            *,agent-working,*)
+              reject "Agentti on jo käynnissä tällä issuella (label agent-working), joten uutta ajoa ei käynnistetty. Jos ajo on jumissa, poista agent-working ja lisää ${LABEL} uudelleen."
+              ;;
+          esac
+
+          # 2) Kuka lisäsi käynnistyslabelin viimeksi? Omistajan itse lisäämässä tapahtumassa
+          #    performed_via_github_app on null. Jos agentin tapahtumissa näkyy GitHub App (pilotin
+          #    mittaus f), tämä estää agenttia käynnistämästä itseään. Tarkistus on fail-closed.
+          #    Rakenteellinen portti tästä tulee VAIN, jos pilotin testi (g) näyttää ghu_-tokenin ja (f)
+          #    näyttää performed_via_github_app-kentän agentin tapahtumissa. Muuten tarkistus on harmiton no-op.
+          fetch_last() {
+            gh api --paginate "repos/${REPO}/issues/${ISSUE}/events?per_page=100" \
+              --jq ".[] | select(.event == \"labeled\" and .label.name == \"${LABEL}\") | [.created_at, .actor.login, (.performed_via_github_app.slug // \"-\")] | join(\" \")" \
+              | sort | tail -n 1
+          }
+          last=$(fetch_last)
+          if [ "${LABEL}" = "agent-ready" ]; then
+            # Juuri lisätyn labelin tapahtuma voi näkyä events-API:ssa viiveellä: odotetaan, kunnes uusin on tuore.
+            since=$(date -u -d '10 minutes ago' +%Y-%m-%dT%H:%M:%SZ)
+            for _ in 1 2 3; do
+              if [ -n "${last}" ] && [[ "${last%% *}" > "${since}" ]]; then break; fi
+              sleep "${EVENTS_RETRY_SLEEP:-5}"
+              last=$(fetch_last)
+            done
+            if [ -n "${last}" ] && ! [[ "${last%% *}" > "${since}" ]]; then last=""; fi
+          fi
+          if [ -z "${last}" ]; then
+            reject "Labelin ${LABEL} lisäystapahtumaa ei löytynyt GitHubin tapahtumista, joten ajoa ei käynnistetty. Lisää ${LABEL} uudelleen."
+          fi
+          read -r _ actor app <<< "${last}"
+          if [ "${actor}" != "${OWNER}" ] || [ "${app}" != "-" ]; then
+            reject "Labelia ${LABEL} ei lisännyt omistaja itse (tekijä: ${actor}, sovellus: ${app}), joten ajoa ei käynnistetty."
+          fi
+
+          # 3) Claim: vain yksi DELETE voi onnistua (200); muut saavat 404:n.
+          status=$(curl -sS --connect-timeout 10 --max-time 20 -o /dev/null -w '%{http_code}' -X DELETE \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${REPO}/issues/${ISSUE}/labels/${LABEL}")
+          case "${status}" in
+            200)
+              # Kirjataan claim ennen muita muutoksia: jos ne kaatuvat, palautusvaihe hoitaa kortin.
+              echo "claimed=true" >> "$GITHUB_OUTPUT"
+              # Poistetaan myös toinen käynnistyslabel, jotta yö- ja päiväajo eivät claimaa samaa issueta.
+              # Select ja claim eivät ole atomisia: pieni jäännösikkuna jää, ja agent-working-tarkistus kaventaa sitä.
+              for old in needs-human review agent-ready agent-night; do
+                gh api -X DELETE "repos/${REPO}/issues/${ISSUE}/labels/${old}" > /dev/null 2>&1 || true
+              done
+              gh api -X POST "repos/${REPO}/issues/${ISSUE}/labels" -f "labels[]=agent-working" > /dev/null
+              ;;
+            404)
+              echo "Label ${LABEL} puuttuu jo: toinen ajo ehti ensin. Lopetetaan."
+              echo "claimed=false" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::Claim epäonnistui, HTTP ${status}"
+              exit 1
+              ;;
+          esac
+
+      - name: Käynnistä Claude-routine (/fire)
+        if: steps.claim.outputs.claimed == 'true'
+        id: fire
+        env:
+          ISSUE: ${{ steps.select.outputs.issue }}
+          ROUTINE_TOKEN: ${{ secrets.ROUTINE_TOKEN }}
+          ROUTINE_TRIGGER_ID: ${{ vars.ROUTINE_TRIGGER_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ROUTINE_TOKEN}" ] || [ -z "${ROUTINE_TRIGGER_ID}" ]; then
+            echo "::error::ROUTINE_TOKEN (secret) tai ROUTINE_TRIGGER_ID (variable) puuttuu"
+            exit 1
+          fi
+          if ! [[ "${ROUTINE_TRIGGER_ID}" =~ ^trig_[A-Za-z0-9]+$ ]]; then
+            echo "::error::ROUTINE_TRIGGER_ID ei ole muotoa trig_<kirjaimia ja numeroita>"
+            exit 1
+          fi
+          payload=$(jq -cn --arg t "${REPO}#${ISSUE}" '{text: $t}')
+          # Ei uudelleenyritystä tarkoituksella: jos ensimmäinen kutsu ehti käynnistää ajon, retry tekisi toisen.
+          http=$(curl -sS --connect-timeout 10 --max-time 30 -o response.json -w '%{http_code}' -X POST \
+            "https://api.anthropic.com/v1/claude_code/routines/${ROUTINE_TRIGGER_ID}/fire" \
+            -H "Authorization: Bearer ${ROUTINE_TOKEN}" \
+            -H "anthropic-beta: experimental-cc-routine-2026-04-01" \
+            -H "anthropic-version: 2023-06-01" \
+            -H "Content-Type: application/json" \
+            -d "${payload}")
+          case "${http}" in
+            2??) ;;
+            *)
+              echo "::error::/fire palautti HTTP ${http}"
+              { jq -r '.error.message // .error // .' response.json 2>/dev/null || head -c 500 response.json; } | head -c 500 || true
+              exit 1
+              ;;
+          esac
+          # Ajo on jo käynnissä (2xx): vastauksen jäsennysvirhe ei saa kaataa steppiä.
+          url=$(jq -r '.claude_code_session_url // empty' response.json 2>/dev/null | head -n 1 || true)
+          case "${url}" in
+            https://claude.ai/code/*) ;;
+            *) url="" ;;
+          esac
+          case "${url}" in
+            *[!A-Za-z0-9_./:-]*) url="" ;;
+          esac
+          echo "session_url=${url}" >> "$GITHUB_OUTPUT"
+
+      - name: Kommentoi ajon linkki
+        if: steps.fire.outcome == 'success'
+        # Ajo on jo käynnissä: kommentin epäonnistuminen ei saa palauttaa korttia.
+        continue-on-error: true
+        env:
+          ISSUE: ${{ steps.select.outputs.issue }}
+          SESSION_URL: ${{ steps.fire.outputs.session_url }}
+        run: |
+          set -euo pipefail
+          printf 'Agentti käynnistetty. Ajo: %s\n' "${SESSION_URL:-"(linkki puuttui vastauksesta)"}" > comment.md
+          gh api -X POST "repos/${REPO}/issues/${ISSUE}/comments" -F body=@comment.md > /dev/null
+
+      - name: Palauta kortti, jos käynnistys epäonnistui
+        if: (failure() || cancelled()) && steps.claim.outputs.claimed == 'true'
+        env:
+          ISSUE: ${{ steps.select.outputs.issue }}
+        run: |
+          # Best effort: GitHubin oletusshell on "bash -e", joten -e poistetaan, jotta kommentti yritetään aina.
+          set +e
+          set -uo pipefail
+          gh api -X DELETE "repos/${REPO}/issues/${ISSUE}/labels/agent-working" > /dev/null || true
+          gh api -X POST "repos/${REPO}/issues/${ISSUE}/labels" -f "labels[]=needs-human" > /dev/null || echo "::warning::needs-human-labelin lisäys epäonnistui"
+          printf '## Estetty toimenpide\nDispatcher ei saanut agenttia käynnistettyä. Katso workflow-ajo: %s/%s/actions/runs/%s\n' \
+            "${GITHUB_SERVER_URL}" "${REPO}" "${GITHUB_RUN_ID}" > fail.md
+          gh api -X POST "repos/${REPO}/issues/${ISSUE}/comments" -F body=@fail.md > /dev/null
