@@ -10,6 +10,37 @@ class TestSlugify(unittest.TestCase):
     def test_extra_spaces(self):
         self.assertEqual(slugify("  Hello   World  "), "hello-world")
 
+    def test_umlauts(self):
+        self.assertEqual(slugify("Älä tee ÖLJYÄ"), "ala-tee-oljya")
+        self.assertEqual(slugify("ÄÖÅ"), "aoa")
+
+    def test_nfd_input(self):
+        self.assertEqual(slugify("a\u0308"), "a")
+
+    def test_other_accents_and_compat(self):
+        self.assertEqual(slugify("é ñ"), "e-n")
+        self.assertEqual(slugify("Foo™ ﬁx²"), "footm-fix2")
+
+    def test_special_letters(self):
+        self.assertEqual(slugify("Straße"), "strasse")
+        self.assertEqual(slugify("Øresund"), "oresund")
+        self.assertEqual(slugify("Æble Œuvre"), "aeble-oeuvre")
+
+    def test_punctuation_removed(self):
+        self.assertEqual(slugify("don't a!b"), "dont-ab")
+        self.assertEqual(slugify("don\u2019t \u201cx\u201d \u2018y\u2019"), "dont-x-y")
+        self.assertEqual(slugify("!?'\""), "")
+
+    def test_repeated_dashes(self):
+        self.assertEqual(slugify("a -- b"), "a-b")
+        self.assertEqual(slugify("--a--"), "a")
+        self.assertEqual(slugify("a_b"), "a-b")
+
+    def test_empty_result(self):
+        self.assertEqual(slugify(""), "")
+        self.assertEqual(slugify("   "), "")
+        self.assertEqual(slugify("日本語"), "")
+
 
 class TestWordCount(unittest.TestCase):
     def test_basic(self):
