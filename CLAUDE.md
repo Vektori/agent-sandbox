@@ -36,6 +36,7 @@ Labeli valitsee pipelinen. Jos pipeline-labelia ei ole, käytä `pipeline:quick`
 
 Lisäksi:
 - Aliagentteja saa olla käynnissä enintään kaksi kerrallaan.
+- Kun käynnistät aliagentin taustalle, odota sen valmistumisilmoitusta. Älä käynnistä toista aliagenttia odottamaan sitä, koska se kuluttaa kiintiötä turhaan.
 - Tarkista jokainen katselmoijan löydös itse ennen kuin korjaat sen.
 
 ## 3. Git ja GitHub
