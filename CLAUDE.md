@@ -77,9 +77,13 @@ Dispatcher on lisännyt ajon alussa labelin `agent-working` ja poistanut vanhat 
 - Älä mergeä PR:iä, älä sulje issueita äläkä PR:iä, äläkä luo uusia issueita.
 - Älä muuta repon asetuksia, rulesetejä, labelien määrityksiä tai secretejä.
 - Älä muokkaa `.github/`- tai `.claude/`-kansiota, äläkä tätä `CLAUDE.md`-tiedostoa, millään työkalulla (myöskään bashilla).
+- Älä käynnistä workflow-ajoja (`actions/workflows/.../dispatches`), paitsi yövahtina luvun 6 mukaan.
 - Älä koske muihin repoihin.
 - Älä lisää repoon salaisuuksia, tokeneita tai henkilötietoja. Repo on julkinen.
 
 ## 6. Ajo ilman payloadia
 
-Yöjonon (`agent-night`) ja jumiin jääneiden korttien siivouksen hoitaa dispatcher-workflow. Yöjonon issue tulee sinulle samanlaisena payloadina kuin päiväajossa. Jos `<routine-fire-payload>`-lohkoa ei ole, lopeta tekemättä mitään.
+Jumiin jääneiden korttien siivouksen ja yöjonon (`agent-night`) valinnan hoitaa dispatcher-workflow. Yöjonon issue tulee sinulle samanlaisena payloadina kuin päiväajossa.
+
+- **Yövahti.** Jos ajon oma prompti (ajon ensimmäinen viesti) nimeää sinut agent-sandboxin yövahdiksi, aja vain komento `gh api -X POST repos/Vektori/agent-sandbox/actions/workflows/agent-dispatch.yml/dispatches -f ref=main` ja lopeta. Älä lue issueita, älä kommentoi, äläkä tee mitään muuta. Jos komento epäonnistuu, lopeta.
+- **Muuten:** jos `<routine-fire-payload>`-lohkoa ei ole, lopeta tekemättä mitään.
