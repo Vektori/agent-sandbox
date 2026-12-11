@@ -31,6 +31,16 @@ def word_count(text: str) -> int:
     return len(text.split())
 
 
+def is_palindrome(text: str) -> bool:
+    """Palauta True, jos teksti on sama etu- ja takaperin.
+
+    Vain kirjaimilla ja numeroilla on merkitystä; kirjainkoko, välilyönnit ja
+    välimerkit ohitetaan. Tyhjä teksti on palindromi.
+    """
+    s = "".join(c for c in text if c.isalnum()).casefold()
+    return s == s[::-1]
+
+
 def truncate(text: str, n: int) -> str:
     """Lyhennä teksti enintään n merkkiin. Lyhennetyn lopussa on `…`, joka lasketaan n:ään."""
     if n < 0:
