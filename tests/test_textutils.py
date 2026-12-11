@@ -38,7 +38,7 @@ class TestIsPalindrome(unittest.TestCase):
 
     def test_digits_and_umlauts(self):
         self.assertTrue(is_palindrome("12321"))
-        self.assertTrue(is_palindrome("Äiti, itä"))
+        self.assertTrue(is_palindrome("Ää, kää"))
 
     def test_casefold_multichar(self):
         self.assertTrue(is_palindrome("ßs"))
