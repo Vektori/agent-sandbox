@@ -18,5 +18,5 @@ def is_palindrome(text: str) -> bool:
     Vain kirjaimilla ja numeroilla on merkitystä; kirjainkoko, välilyönnit ja
     välimerkit ohitetaan. Tyhjä teksti on palindromi.
     """
-    chars = [c.casefold() for c in text if c.isalnum()]
-    return chars == chars[::-1]
+    s = "".join(c for c in text if c.isalnum()).casefold()
+    return s == s[::-1]

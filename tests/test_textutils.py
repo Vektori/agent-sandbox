@@ -36,6 +36,13 @@ class TestIsPalindrome(unittest.TestCase):
     def test_single_char(self):
         self.assertTrue(is_palindrome("a"))
 
+    def test_digits_and_umlauts(self):
+        self.assertTrue(is_palindrome("12321"))
+        self.assertTrue(is_palindrome("Äiti, itä"))
+
+    def test_casefold_multichar(self):
+        self.assertTrue(is_palindrome("ßs"))
+
 
 if __name__ == "__main__":
     unittest.main()
