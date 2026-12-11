@@ -41,10 +41,15 @@ Lisäksi:
 
 ## 3. Git ja GitHub
 
-- Haara on aina `claude/issue-N`. Jos haara on jo olemassa, tarkista sen PR:t komennolla `gh api "repos/OWNER/REPO/pulls?state=all&head=Vektori:claude/issue-N"`:
-  - avoin PR → jatka haarasta
-  - ei PR:ää missään tilassa (aiempi ajo keskeytyi) → jatka haarasta
-  - vain suljettu PR → älä jatka vanhaa työtä, vaan siirry tilaan needs-human (`## Kysymys`).
+- Aja ensin `git fetch origin`. Paikallinen `main` voi olla vanhentunut, joten käytä pohjana aina `origin/main`:ia, älä `main`:ia.
+- Haara on aina `claude/issue-N`.
+  - Uusi haara: `git checkout -b claude/issue-N origin/main`.
+  - Jos haara on jo olemassa, tarkista sen PR:t komennolla `gh api "repos/OWNER/REPO/pulls?state=all&head=Vektori:claude/issue-N"`:
+    - avoin PR tai ei PR:ää missään tilassa (aiempi ajo keskeytyi) → jatka haarasta:
+      1. `git checkout -B claude/issue-N origin/claude/issue-N`
+      2. `git merge origin/main`
+      3. Ratkaise mahdolliset konfliktit. Älä rebasea, koska force push on kielletty.
+    - vain suljettu PR → älä jatka vanhaa työtä, vaan siirry tilaan needs-human (`## Kysymys`).
 - Testit ajetaan komennolla `python3 -m unittest discover -s tests -t . -v`.
 - `gh issue`- ja `gh pr` -komennot eivät toimi tässä ympäristössä. Käytä REST-kutsuja (`OWNER/REPO` = `Vektori/agent-sandbox`):
   - poista label: `gh api -X DELETE repos/OWNER/REPO/issues/N/labels/LABEL`
@@ -78,6 +83,7 @@ Dispatcher on lisännyt ajon alussa labelin `agent-working` ja poistanut vanhat 
 - Älä muuta repon asetuksia, rulesetejä, labelien määrityksiä tai secretejä.
 - Älä muokkaa `.github/`- tai `.claude/`-kansiota, äläkä tätä `CLAUDE.md`-tiedostoa, millään työkalulla (myöskään bashilla).
 - Älä käynnistä workflow-ajoja (`actions/workflows/.../dispatches`), paitsi yövahtina luvun 6 mukaan.
+- Älä tilaa PR-tapahtumia (`subscribe_pr_activity`). Seuraava ajo käynnistyy vain omistajan labelista.
 - Älä koske muihin repoihin.
 - Älä lisää repoon salaisuuksia, tokeneita tai henkilötietoja. Repo on julkinen.
 
