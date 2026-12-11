@@ -21,7 +21,8 @@
       "Edit(.claude/**)",
       "Write(.claude/**)",
       "Edit(CLAUDE.md)",
-      "Write(CLAUDE.md)"
+      "Write(CLAUDE.md)",
+      "mcp__claude-code-remote__subscribe_pr_activity"
     ]
   }
 }
