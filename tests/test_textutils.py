@@ -1,6 +1,7 @@
 import unittest
 
 from app.textutils import (
+    count_sentences,
     is_palindrome,
     normalize_whitespace,
     reading_time,
@@ -178,3 +179,35 @@ class TestReadingTime(unittest.TestCase):
             reading_time("a", wpm=-5)
         with self.assertRaises(ValueError):
             reading_time("", wpm=0)
+
+
+class TestCountSentences(unittest.TestCase):
+    def test_basic(self):
+        self.assertEqual(count_sentences("Hei. Mitä kuuluu? Hyvää!"), 3)
+
+    def test_missing_final_terminator(self):
+        self.assertEqual(count_sentences("Hei. Mitä kuuluu"), 2)
+
+    def test_single_sentence_without_terminator(self):
+        self.assertEqual(count_sentences("Hei"), 1)
+
+    def test_repeated_terminators_count_once(self):
+        self.assertEqual(count_sentences("Mitä?! Ei... Joo!!!"), 3)
+
+    def test_empty(self):
+        self.assertEqual(count_sentences(""), 0)
+
+    def test_whitespace_only(self):
+        self.assertEqual(count_sentences(" \t\n\u00a0"), 0)
+
+    def test_punctuation_only(self):
+        self.assertEqual(count_sentences("...?!. !"), 0)
+
+    def test_extra_whitespace_and_newlines(self):
+        self.assertEqual(count_sentences("  Hei.\n\nMoi!  "), 2)
+
+    def test_leading_terminators(self):
+        self.assertEqual(count_sentences("... Hei"), 1)
+
+    def test_digits_count_as_content(self):
+        self.assertEqual(count_sentences("42"), 1)
