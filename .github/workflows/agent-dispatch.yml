@@ -2,7 +2,11 @@
 # - issues/labeled: omistajan lisäämä agent-ready -> claim -> Claude-routinen /fire
 # - workflow_dispatch (yövahti-routine klo 02 Helsingin aikaa): vanhin omistajan agent-night-issue -> claim -> /fire
 #   GitHubin oma cron ei sovi yöjonoon: pilotissa 00.00 UTC:n ajo jäi väliin kolmena yönä peräkkäin.
-# - schedule tunneittain (parhaan yrityksen varassa, käytännössä muutaman tunnin välein): yli 3 h vanhat agent-working-kortit -> needs-human
+#   Yövahti toimii konetilillä (vars.AGENT_LOGIN, oletus vektori-agent). Se saa käynnistää vain
+#   jonon: claim tarkistaa silti, että agent-nightin lisäsi omistaja.
+# - schedule 6 tunnin välein (ilmaiset Actions-minuutit): yli 3 h vanhat agent-working-kortit -> needs-human
+# - katkaisija: kun main on rikki (merge-botin avaama main-rikki-issue), uusia ajoja ei käynnistetä,
+#   paitsi sille issuelle itselleen. Merge-botti avaa ja sulkee issuen mainin CI:n mukaan.
 # GITHUB_TOKENin tekemät label-muutokset eivät käynnistä uusia workflow-ajoja.
 # Huom: GitHub poistaa julkisen repon ajastetut workflow't käytöstä 60 päivän hiljaisuuden jälkeen.
 name: agent-dispatch
@@ -12,7 +16,7 @@ on:
     types: [labeled]
   workflow_dispatch:       # yöjono: yövahti-routine käynnistää tämän joka yö
   schedule:
-    - cron: '17 * * * *'   # jumiin jääneiden korttien siivous
+    - cron: '17 */6 * * *'   # jumiin jääneiden korttien siivous
 
 permissions:
   issues: write
@@ -25,7 +29,7 @@ env:
 
 jobs:
   sweep:
-    if: github.event_name == 'schedule' && github.event.schedule == '17 * * * *'
+    if: github.event_name == 'schedule' && github.event.schedule == '17 */6 * * *'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -45,7 +49,8 @@ jobs:
 
   dispatch:
     if: >-
-      (github.event_name == 'workflow_dispatch' && github.triggering_actor == github.repository_owner) ||
+      (github.event_name == 'workflow_dispatch' &&
+       (github.triggering_actor == github.repository_owner || github.triggering_actor == (vars.AGENT_LOGIN || 'vektori-agent'))) ||
       (github.event_name == 'issues' &&
        github.event.label.name == 'agent-ready' &&
        github.event.sender.login == github.repository_owner &&
@@ -75,7 +80,7 @@ jobs:
             exit 0
           fi
           n=$(gh api "repos/${REPO}/issues?state=open&labels=agent-night&sort=created&direction=asc&per_page=100" \
-            --jq '[.[] | select(.pull_request == null) | select(([.labels[].name] | index("agent-working")) == null) | select(([.labels[].name] | index("agent-ready")) == null)] | .[0].number // empty')
+            --jq "[.[] | select(.pull_request == null) | select(.user.login == \"${OWNER}\") | select(([.labels[].name] | index(\"agent-working\")) == null) | select(([.labels[].name] | index(\"agent-ready\")) == null)] | .[0].number // empty")
           if [ -z "${n}" ]; then
             echo "Yöjono on tyhjä."
             exit 0
@@ -107,6 +112,31 @@ jobs:
               reject "Agentti on jo käynnissä tällä issuella (label agent-working), joten uutta ajoa ei käynnistetty. Jos ajo on jumissa, poista agent-working ja lisää ${LABEL} uudelleen."
               ;;
           esac
+
+          # Katkaisijaissuet: vain merge-botin itse avaamat, merkityt issuet (labelia agentti voisi muuttaa).
+          broken=$(gh api --paginate "repos/${REPO}/issues?state=open&per_page=100" \
+            --jq '.[] | select(.pull_request == null) | select(.user.login == "github-actions[bot]") | select((.body // "") | test("<!-- merge-bot:(main-ci|vahti) -->")) | .number' | tr '\n' ' ')
+          broken="${broken% }"
+          own_breaker=false
+          if [[ " ${broken} " == *" ${ISSUE} "* ]]; then own_breaker=true; fi
+
+          # 1a) Vain omistajan kirjoittama issue: repo on julkinen, ja issuen runko on agentille ohje,
+          #     jonka tulos voidaan mergetä automaattisesti. Poikkeus: merge-botin katkaisijaissue.
+          author=$(gh api "repos/${REPO}/issues/${ISSUE}" --jq '.user.login')
+          if [ "${author}" != "${OWNER}" ] && [ "${own_breaker}" != true ]; then
+            reject "Issuen on kirjoittanut ${author}, ei omistaja, joten agenttia ei käynnistetty. Kopioi tehtävä omaan issueesi ja lisää ${LABEL} siihen."
+          fi
+
+          # 1b) Katkaisija: main rikki -> ei uusia ajoja, paitsi katkaisijaissuelle itselleen.
+          #     Yöjonon label jää paikalleen, jotta kortti odottaa seuraavaa yötä.
+          if [ -n "${broken}" ] && [ "${own_breaker}" != true ]; then
+            if [ "${LABEL}" = "agent-night" ]; then
+              echo "Main on rikki (#${broken%% *}): yöjono odottaa, label ${LABEL} jää paikalleen."
+              echo "claimed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            reject "Main on rikki (issue #${broken%% *}), joten agenttia ei käynnistetty. Lisää ${LABEL} uudelleen, kun main on korjattu."
+          fi
 
           # 2) Kuka lisäsi käynnistyslabelin viimeksi? Omistajan itse lisäämässä tapahtumassa
           #    performed_via_github_app on null. Jos agentin tapahtumissa näkyy GitHub App (pilotin

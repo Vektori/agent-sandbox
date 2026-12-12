@@ -22,7 +22,33 @@
       "Write(.claude/**)",
       "Edit(CLAUDE.md)",
       "Write(CLAUDE.md)",
-      "mcp__claude-code-remote__subscribe_pr_activity"
+      "mcp__claude-code-remote__subscribe_pr_activity",
+      "Edit(AGENTS.md)",
+      "Write(AGENTS.md)",
+      "Edit(.mcp.json)",
+      "Write(.mcp.json)",
+      "Edit(scripts/agent-init.sh)",
+      "Write(scripts/agent-init.sh)",
+      "Edit(docs/roadmap.md)",
+      "Write(docs/roadmap.md)",
+      "Bash(*labels[]=main-rikki*)",
+      "Bash(*labels[]=automerged*)",
+      "Bash(*labels/main-rikki*)",
+      "Bash(*labels/automerged*)"
+    ]
+  },
+  "enableAllProjectMcpServers": true,
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ \"$CLAUDE_CODE_REMOTE\" = \"true\" ]; then bash \"$CLAUDE_PROJECT_DIR/scripts/agent-init.sh\" --smoke; fi; exit 0",
+            "timeout": 180
+          }
+        ]
+      }
     ]
   }
 }
