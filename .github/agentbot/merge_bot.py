@@ -239,8 +239,13 @@ def codex_comment_trusted(node) -> bool:
     return all(((e.get("editor") or {}).get("login")) in CODEX_LOGINS for e in nodes)
 
 
-def codex_gate(comments, threads, sha, requested_at, now, owner, timeout=CODEX_TIMEOUT):
+def codex_gate(comments, threads, sha, requested_at, now, owner, timeout=CODEX_TIMEOUT, threads_complete=True):
     """Codex-portti, kun muut mergen ehdot täyttyvät. comments ja threads ovat GraphQL-solmuja.
+
+    Ratkaistuiksi merkityt löydökset hyväksytään vain, jos kaikki ketjut on nähty
+    (threads_complete) ja Codexin ketjut on ratkaissut omistaja. Varovainen valinta: myös
+    vanhan commitin ketju, jonka on ratkaissut joku muu, estää mergen. Omistaja voi purkaa
+    eston avaamalla ketjun ja ratkaisemalla sen itse.
 
     Palauttaa (tulos, syy): clean | request | wait | findings | timeout | tampered.
     """
@@ -264,6 +269,8 @@ def codex_gate(comments, threads, sha, requested_at, now, owner, timeout=CODEX_T
             return "wait", "Codexin tila on epäselvä"
         if st.get("has_any_findings"):
             # Löydökset on merkitty ratkaistuiksi ilman uutta committia: vain omistaja saa ohittaa ne.
+            if not threads_complete:
+                return "findings", "katselmointiketjuja on enemmän kuin botti näkee (yli 100)"
             for t in threads or []:
                 first = (((t.get("comments") or {}).get("nodes") or [{}])[0].get("author") or {}).get("login")
                 if first in CODEX_LOGINS and t.get("isResolved") and \
@@ -468,6 +475,7 @@ query($owner: String!, $name: String!, $number: Int!) {
                 userContentEdits(first: 100) { totalCount nodes { editor { login } } } }
       }
       reviewThreads(first: 100) {
+        totalCount
         nodes { isResolved resolvedBy { login } comments(first: 1) { nodes { author { login } } } }
       }
     }
@@ -486,8 +494,9 @@ def codex_review_step(gh, pr, cfg):
     requested = [c for c in gh.paginate(f"issues/{number}/comments")
                  if (c.get("user") or {}).get("login") == BOT_LOGIN and marker in (c.get("body") or "")]
     requested_at = _epoch(requested[0]["created_at"]) if requested else None
-    result, reason = codex_gate(node["comments"]["nodes"], node["reviewThreads"]["nodes"], sha,
-                                requested_at, time.time(), cfg["owner"])
+    threads = node["reviewThreads"]
+    result, reason = codex_gate(node["comments"]["nodes"], threads["nodes"], sha, requested_at, time.time(),
+                                cfg["owner"], threads_complete=int(threads.get("totalCount") or 0) <= len(threads["nodes"]))
     log(f"PR #{number} ({sha[:7]}): Codex {result}: {reason}")
     if result == "clean":
         return True

@@ -1453,6 +1453,14 @@ class TestCodexGate(unittest.TestCase):
         # Muiden kuin Codexin ketjut eivät vaikuta.
         self.assertEqual(gate(c, [thread(True, by="vektori-agent", author="Vektori")]), "clean")
 
+    def test_incomplete_thread_list_fails_closed(self):
+        c = [node(codex_body(anyf=True, unresolved=False))]
+        self.assertEqual(mb.codex_gate(c, [thread(True, by="Vektori")], SHA, None, 1.0, "Vektori",
+                                       threads_complete=False)[0], "findings")
+        # Ilman löydöksiä ketjuilla ei ole merkitystä.
+        self.assertEqual(mb.codex_gate([node(codex_body())], [], SHA, None, 1.0, "Vektori",
+                                       threads_complete=False)[0], "clean")
+
     def test_latest_completed_state_wins(self):
         c = [node(codex_body(anyf=True, unresolved=True)), node(codex_body())]
         self.assertEqual(gate(c), "clean")
@@ -1468,12 +1476,13 @@ class TestCodexGate(unittest.TestCase):
 class GraphGh(FakeGh):
     def __init__(self, comments_nodes=(), threads=(), rest_comments=None, **kw):
         super().__init__(comments=rest_comments or [], **kw)
-        self.nodes, self.threads = list(comments_nodes), list(threads)
+        self.nodes, self.threads, self.total = list(comments_nodes), list(threads), None
 
     def graphql(self, query, **variables):
         self.calls.append(("GRAPHQL", "graphql", variables))
         return {"repository": {"pullRequest": {"comments": {"nodes": self.nodes},
-                                               "reviewThreads": {"nodes": self.threads}}}}
+                                               "reviewThreads": {"totalCount": self.total if self.total is not None
+                                                                 else len(self.threads), "nodes": self.threads}}}}
 
 
 class TestCodexStep(unittest.TestCase):
@@ -1538,6 +1547,14 @@ class TestCodexStep(unittest.TestCase):
         body = gh.posted("POST", "issues/5/comments")[0][2]["body"]
         self.assertIn("dry-codex", body)
         self.assertNotIn("codex-request", body)
+
+    def test_step_passes_thread_completeness(self):
+        gh = GraphGh([node(codex_body(anyf=True, unresolved=False))], [thread(True, by="Vektori")])
+        gh.total = 150
+        self.assertFalse(mb.codex_review_step(gh, pr(), self.CFG))
+        self.assertIn("yli 100", gh.posted("POST", "issues/5/comments")[0][2]["body"])
+        gh2 = GraphGh([node(codex_body(anyf=True, unresolved=False))], [thread(True, by="Vektori")])
+        self.assertTrue(mb.codex_review_step(gh2, pr(), self.CFG))
 
     def test_findings_hand_over_to_owner_once(self):
         gh = GraphGh([node(codex_body(anyf=True, unresolved=True))])
