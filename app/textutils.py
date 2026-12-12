@@ -106,3 +106,16 @@ def count_sentences(text: str) -> int:
     return sum(
         1 for part in _SENTENCE_END.split(text) if any(c.isalnum() for c in part)
     )
+
+
+def strip_accents(text: str) -> str:
+    """Poista kirjaimista diakriittiset merkit (esim. `é` → `e`, `ñ` → `n`, `ä` → `a`).
+
+    Teksti hajotetaan NFD-muotoon, yhdistyvät merkit (Unicode-luokka M) poistetaan
+    ja tulos yhdistetään takaisin NFC-muotoon, jotta esim. hangul-tavut säilyvät.
+    Merkit, joilla ei ole diakriittistä merkkiä (numerot, välimerkit, emojit,
+    kiinalaiset merkit), säilyvät ennallaan. Tyhjä merkkijono palauttaa `""`.
+    """
+    decomposed = unicodedata.normalize("NFD", text)
+    stripped = "".join(c for c in decomposed if not unicodedata.category(c).startswith("M"))
+    return unicodedata.normalize("NFC", stripped)
