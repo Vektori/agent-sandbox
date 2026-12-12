@@ -6,6 +6,7 @@ from app.textutils import (
     normalize_whitespace,
     reading_time,
     slugify,
+    strip_accents,
     truncate,
     word_count,
     word_frequencies,
@@ -211,3 +212,34 @@ class TestCountSentences(unittest.TestCase):
 
     def test_digits_count_as_content(self):
         self.assertEqual(count_sentences("42"), 1)
+
+
+class TestStripAccents(unittest.TestCase):
+    def test_example(self):
+        self.assertEqual(
+            strip_accents("Crème brûlée, mañana, Ääkkönen"),
+            "Creme brulee, manana, Aakkonen",
+        )
+
+    def test_empty(self):
+        self.assertEqual(strip_accents(""), "")
+
+    def test_plain_ascii_unchanged(self):
+        self.assertEqual(strip_accents("Hello, World 123!"), "Hello, World 123!")
+
+    def test_non_latin_and_emoji_unchanged(self):
+        self.assertEqual(strip_accents("漢字 😀 한국어"), "漢字 😀 한국어")
+
+    def test_already_decomposed_input(self):
+        self.assertEqual(strip_accents("éñ"), "en")
+
+    def test_uppercase(self):
+        self.assertEqual(strip_accents("ÉÑÅÖ"), "ENAO")
+
+    def test_non_decomposable_letters_unchanged(self):
+        self.assertEqual(strip_accents("ßøæ"), "ßøæ")
+
+    def test_strip_accents_preserves_compound_emoji(self):
+        for emoji in ("1\ufe0f\u20e3", "\u2764\ufe0f", "\U0001f468\u200d\U0001f469"):
+            self.assertEqual(strip_accents(emoji), emoji)
+        self.assertEqual(strip_accents("é1\ufe0f\u20e3"), "e1\ufe0f\u20e3")
