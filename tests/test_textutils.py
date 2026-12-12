@@ -1,6 +1,13 @@
 import unittest
 
-from app.textutils import is_palindrome, normalize_whitespace, slugify, truncate, word_count
+from app.textutils import (
+    is_palindrome,
+    normalize_whitespace,
+    slugify,
+    truncate,
+    word_count,
+    word_frequencies,
+)
 
 
 class TestSlugify(unittest.TestCase):
@@ -121,6 +128,28 @@ class TestNormalizeWhitespace(unittest.TestCase):
 
     def test_long_input(self):
         self.assertEqual(normalize_whitespace(" " * 10000 + "x" + "\n" * 10000 + "y"), "x y")
+
+
+class TestWordFrequencies(unittest.TestCase):
+    def test_case_and_punctuation(self):
+        self.assertEqual(word_frequencies("Kissa kissa, KISSA!"), {"kissa": 3})
+
+    def test_whitespace_and_umlauts(self):
+        self.assertEqual(word_frequencies("Hää  hää\tjuhla"), {"hää": 2, "juhla": 1})
+
+    def test_empty_and_only_punctuation(self):
+        self.assertEqual(word_frequencies(""), {})
+        self.assertEqual(word_frequencies("  \n "), {})
+        self.assertEqual(word_frequencies("... !? ;: \"' ,"), {})
+
+    def test_inner_punctuation_kept(self):
+        self.assertEqual(word_frequencies("don't e.g. a-b, 3.14."), {"don't": 1, "e.g": 1, "a-b": 1, "3.14": 1})
+
+    def test_nbsp_and_uppercase_umlauts(self):
+        self.assertEqual(word_frequencies("Äiti\u00a0äiti: ÄITI?"), {"äiti": 3})
+
+    def test_long_input(self):
+        self.assertEqual(word_frequencies("a, " * 10000), {"a": 10000})
 
 
 if __name__ == "__main__":
