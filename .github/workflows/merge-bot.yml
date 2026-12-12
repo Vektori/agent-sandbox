@@ -2,6 +2,7 @@
 # workflow_run ja workflow_dispatch ajetaan aina oletushaaran versiosta: botti ei koskaan
 # checkouttaa eikä aja PR:n koodia, joten agentti ei voi muuttaa botin sääntöjä PR:ssään.
 # Tila: repomuuttuja MERGE_BOT_MODE = off | dry-run (oletus) | merge.
+# Codex-katselmointi: repomuuttuja CODEX_REVIEW = off (oletus) | required.
 name: merge-bot
 
 on:
@@ -12,6 +13,11 @@ on:
     # Varmistusajo, jos jokin tapahtuma jäi tulematta. Julkisessa repossa Actions on ilmainen;
     # yksityisessä repossa harvemmin (esim. 6 h), koska ilmaisia minuutteja on 2000/kk.
     - cron: '41 * * * *'
+  # Codex päivittää yhteenvetokommenttinsa, kun katselmointi valmistuu: botti herää heti eikä vasta
+  # tunnin päästä. issue_comment ajetaan aina oletushaaran versiosta (pull_request_review ei sovi:
+  # se ajaa PR:n version).
+  issue_comment:
+    types: [created, edited]
   workflow_dispatch:
     inputs:
       pr:
@@ -30,7 +36,9 @@ jobs:
   bot:
     if: >-
       github.event_name == 'workflow_run' || github.event_name == 'schedule' ||
-      github.triggering_actor == github.repository_owner
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+       github.event.comment.user.login == 'chatgpt-codex-connector[bot]') ||
+      (github.event_name == 'workflow_dispatch' && github.triggering_actor == github.repository_owner)
     # Job-tason ryhmä: ohitettu job (esim. muun kuin omistajan dispatch) ei vie jonopaikkaa.
     # GitHub voi silti korvata jonossa odottavan ajon uudemmalla, siksi jokainen ajo tarkistaa
     # mainin tilan ja kaikki avoimet agentin PR:t eikä vain laukaisijaansa.
@@ -39,6 +47,9 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # CODEX_REQUEST_TOKEN (omistajan token, vain tämän repon PR-kommentit) on environmentin
+    # "routine" secret, ja environment sallii vain main-haaran: agentin haarojen workflow't eivät näe sitä.
+    environment: routine
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,3 +63,5 @@ jobs:
           AGENT_LOGIN: ${{ vars.AGENT_LOGIN || 'vektori-agent' }}
           MERGE_BOT_MAX_LINES: ${{ vars.MERGE_BOT_MAX_LINES || '300' }}
           MERGE_BOT_EXTRA_FORBIDDEN: ${{ vars.MERGE_BOT_EXTRA_FORBIDDEN }}
+          CODEX_REVIEW: ${{ vars.CODEX_REVIEW || 'off' }}
+          CODEX_REQUEST_TOKEN: ${{ secrets.CODEX_REQUEST_TOKEN }}
