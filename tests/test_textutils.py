@@ -3,6 +3,7 @@ import unittest
 from app.textutils import (
     is_palindrome,
     normalize_whitespace,
+    reading_time,
     slugify,
     truncate,
     word_count,
@@ -154,3 +155,26 @@ class TestWordFrequencies(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestReadingTime(unittest.TestCase):
+    def test_empty_and_whitespace(self):
+        self.assertEqual(reading_time(""), 0)
+        self.assertEqual(reading_time(" \n\t "), 0)
+
+    def test_rounds_up(self):
+        self.assertEqual(reading_time("sana"), 1)
+        self.assertEqual(reading_time("a " * 200), 1)
+        self.assertEqual(reading_time("a " * 201), 2)
+        self.assertEqual(reading_time("a " * 400), 2)
+
+    def test_custom_wpm(self):
+        self.assertEqual(reading_time("a b c d e", wpm=2), 3)
+
+    def test_invalid_wpm(self):
+        with self.assertRaises(ValueError):
+            reading_time("a", wpm=0)
+        with self.assertRaises(ValueError):
+            reading_time("a", wpm=-5)
+        with self.assertRaises(ValueError):
+            reading_time("", wpm=0)
