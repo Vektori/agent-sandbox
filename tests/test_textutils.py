@@ -1,6 +1,6 @@
 import unittest
 
-from app.textutils import is_palindrome, slugify, truncate, word_count
+from app.textutils import is_palindrome, normalize_whitespace, slugify, truncate, word_count
 
 
 class TestSlugify(unittest.TestCase):
@@ -99,6 +99,28 @@ class TestTruncate(unittest.TestCase):
     def test_negative(self):
         with self.assertRaises(ValueError):
             truncate("abc", -1)
+
+
+class TestNormalizeWhitespace(unittest.TestCase):
+    def test_example(self):
+        self.assertEqual(normalize_whitespace("  a \t b\n\nc "), "a b c")
+
+    def test_empty_and_only_whitespace(self):
+        self.assertEqual(normalize_whitespace(""), "")
+        self.assertEqual(normalize_whitespace(" \t\n\r \u00a0 "), "")
+
+    def test_nbsp_and_unicode_spaces(self):
+        self.assertEqual(normalize_whitespace("a\u00a0\u00a0b"), "a b")
+        self.assertEqual(normalize_whitespace("\u00a0a\u2003b\u3000c\u00a0"), "a b c")
+
+    def test_umlauts_preserved(self):
+        self.assertEqual(normalize_whitespace("  äö \n å  Ä "), "äö å Ä")
+
+    def test_no_change_needed(self):
+        self.assertEqual(normalize_whitespace("a b c"), "a b c")
+
+    def test_long_input(self):
+        self.assertEqual(normalize_whitespace(" " * 10000 + "x" + "\n" * 10000 + "y"), "x y")
 
 
 if __name__ == "__main__":
