@@ -626,7 +626,10 @@ def act(gh, pr, action, reasons, cfg):
         # Merge on tehty. Mainin CI ensin: GITHUB_TOKENin merge ei käynnistä push-ajoa, ja ilman
         # CI:tä katkaisija ei huomaa rikkinäistä mainia. Label ja kommentti parhaan yrityksen varassa.
         dispatch_ci(gh, cfg["default_branch"])
+        human = LABEL_HUMAN in {lbl.get("name") for lbl in pr.get("labels") or []}
         for step in (lambda: add_label(gh, number, LABEL_MERGED),
+                     # Aiempi esto (esim. Codexin löydös) on ratkaistu: needs-human pois mergetystä PR:stä.
+                     *([lambda: gh.call("DELETE", f"issues/{number}/labels/{LABEL_HUMAN}")] if human else []),
                      lambda: gh.call("POST", f"issues/{number}/comments", {"body": (
                          f"Merge-botti mergesi PR:n: CI vihreä commitille `{sha[:7]}`, ei suojattuja polkuja, {lines} riviä. "
                          f"Muutos näkyy Luettavaksi-listassa, kunnes lisäät labelin `luettu`.")})):

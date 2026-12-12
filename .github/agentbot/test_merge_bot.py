@@ -274,6 +274,14 @@ class TestAct(unittest.TestCase):
         self.assertEqual(gh.posted("POST", "issues/5/labels")[0][2], {"labels": ["automerged"]})
         self.assertEqual(gh.posted("POST", "ci.yml/dispatches")[0][2], {"ref": "main"})
 
+    def test_merge_removes_needs_human_label(self):
+        gh = FakeGh()
+        mb.act(gh, pr(labels=[{"name": "needs-human"}]), "merge", [], CFG)
+        self.assertTrue(gh.posted("DELETE", "issues/5/labels/needs-human"))
+        gh2 = FakeGh()
+        mb.act(gh2, pr(), "merge", [], CFG)
+        self.assertEqual(gh2.posted("DELETE", "issues/5/labels/needs-human"), [])
+
     def test_merge_failure_blocks_without_dispatch(self):
         gh = FakeGh({("PUT", "pulls/5/merge"): (405, {"message": "Repository rule violations found"})})
         mb.act(gh, pr(), "merge", [], CFG)
