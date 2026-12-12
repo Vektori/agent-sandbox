@@ -529,15 +529,25 @@ def request_codex(gh, pr, cfg, marker):
                    "**Codex-katselmointi on pakollinen (CODEX_REVIEW), mutta CODEX_REQUEST_TOKEN puuttuu.** "
                    "Tallenna token environmentiin `routine` tai aseta CODEX_REVIEW=off.")
         return
-    gh.call("POST", f"issues/{number}/comments",
-            {"body": f"{marker}\nPyydän Codexin katselmoinnin commitille `{sha[:7]}` (omistajan tokenilla)."})
-    status, data, _ = Gh(cfg["codex_token"], cfg["repo"]).request(
+    mark = gh.call("POST", f"issues/{number}/comments",
+                   {"body": f"{marker}\nPyydän Codexin katselmoinnin commitille `{sha[:7]}` (omistajan tokenilla)."})
+    status, data, headers = Gh(cfg["codex_token"], cfg["repo"]).request(
         "POST", f"issues/{number}/comments", body={"body": CODEX_REQUEST_BODY})
     if status != 201:
+        # Merkki pois, jotta seuraava ajo yrittää uudelleen (esim. kun tokenin oikeudet on korjattu).
+        mark_id = (mark or {}).get("id") if isinstance(mark, dict) else None
+        if mark_id:
+            try:
+                gh.call("DELETE", f"issues/comments/{mark_id}")
+            except GhError as e:
+                log(f"::warning::Pyyntömerkin poisto epäonnistui: {e}")
         msg = (data or {}).get("message", "") if isinstance(data, dict) else ""
+        needed = (headers or {}).get("X-Accepted-GitHub-Permissions") or ""
         block_once(gh, number, f"<!-- merge-bot:codex-token:{sha} -->",
-                   f"**Codexin katselmointipyyntö epäonnistui** (HTTP {status}: {msg[:200]}). "
-                   "CODEX_REQUEST_TOKEN on ehkä vanhentunut. Uusi token tai aseta CODEX_REVIEW=off.")
+                   f"**Codexin katselmointipyyntö epäonnistui** (HTTP {status}: {msg[:200]}"
+                   + (f"; GitHub vaatii: `{needed[:100]}`" if needed else "") + "). "
+                   "Tarkista CODEX_REQUEST_TOKENin oikeudet ja voimassaolo tai aseta CODEX_REVIEW=off. "
+                   "Botti yrittää uudelleen seuraavalla ajolla.")
 
 
 def notify_wait(gh, pr, ci, checks, broken):
