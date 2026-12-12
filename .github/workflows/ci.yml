@@ -1,0 +1,29 @@
+# CI: testit jokaiselle PR:lle, mainille ja öisin.
+# Merge-botti seuraa tämän workflow'n tuloksia (workflow_run) ja käynnistää sen itse
+# workflow_dispatchilla, koska GITHUB_TOKENin tekemät mergeet ja haarapäivitykset
+# eivät käynnistä push- tai pull_request-ajoja.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '23 0 * * *'   # yöllinen mainin tarkistus (UTC)
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Testit
+        run: python3 -m unittest discover -s tests -t . -v
+      - name: Merge-botin testit
+        run: python3 -m unittest discover -s .github/agentbot -v

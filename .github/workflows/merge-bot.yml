@@ -1,0 +1,54 @@
+# Merge-botti ja katkaisija (taso B), ks. .github/agentbot/merge_bot.py.
+# workflow_run ja workflow_dispatch ajetaan aina oletushaaran versiosta: botti ei koskaan
+# checkouttaa eikä aja PR:n koodia, joten agentti ei voi muuttaa botin sääntöjä PR:ssään.
+# Tila: repomuuttuja MERGE_BOT_MODE = off | dry-run (oletus) | merge.
+name: merge-bot
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+  schedule:
+    # Varmistusajo, jos jokin tapahtuma jäi tulematta. Julkisessa repossa Actions on ilmainen;
+    # yksityisessä repossa harvemmin (esim. 6 h), koska ilmaisia minuutteja on 2000/kk.
+    - cron: '41 * * * *'
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: 'PR-numero (tyhjä = kaikki avoimet agentin PR:t)'
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+  checks: read
+  statuses: read
+
+jobs:
+  bot:
+    if: >-
+      github.event_name == 'workflow_run' || github.event_name == 'schedule' ||
+      github.triggering_actor == github.repository_owner
+    # Job-tason ryhmä: ohitettu job (esim. muun kuin omistajan dispatch) ei vie jonopaikkaa.
+    # GitHub voi silti korvata jonossa odottavan ajon uudemmalla, siksi jokainen ajo tarkistaa
+    # mainin tilan ja kaikki avoimet agentin PR:t eikä vain laukaisijaansa.
+    concurrency:
+      group: merge-bot
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+      - name: Arvioi agentin PR:t
+        run: python3 .github/agentbot/merge_bot.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGE_BOT_MODE: ${{ vars.MERGE_BOT_MODE || 'dry-run' }}
+          AGENT_LOGIN: ${{ vars.AGENT_LOGIN || 'vektori-agent' }}
+          MERGE_BOT_MAX_LINES: ${{ vars.MERGE_BOT_MAX_LINES || '300' }}
+          MERGE_BOT_EXTRA_FORBIDDEN: ${{ vars.MERGE_BOT_EXTRA_FORBIDDEN }}
