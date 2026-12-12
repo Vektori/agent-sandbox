@@ -1,5 +1,6 @@
 """Pieniä tekstityökaluja agenttipilotin harjoitustehtäviä varten."""
 
+import math
 import re
 import unicodedata
 
@@ -78,3 +79,14 @@ def word_frequencies(text: str) -> dict[str, int]:
         if word:
             counts[word] = counts.get(word, 0) + 1
     return counts
+
+
+def reading_time(text: str, wpm: int = 200) -> int:
+    """Palauta tekstin arvioitu lukuaika kokonaisina minuutteina (pyöristetään ylöspäin).
+
+    Sanamäärä lasketaan `word_count`-funktiolla. Tyhjä teksti tai pelkät tyhjämerkit
+    palauttavat 0. Jos `wpm` on 0 tai negatiivinen, nostetaan `ValueError`.
+    """
+    if wpm <= 0:
+        raise ValueError("wpm on oltava positiivinen")
+    return math.ceil(word_count(text) / wpm)
