@@ -59,3 +59,22 @@ def normalize_whitespace(text: str) -> str:
     (esim. sitova välilyönti U+00A0). Muut merkit, myös ääkköset, säilyvät ennallaan.
     """
     return " ".join(text.split())
+
+
+_EDGE_PUNCT = ".,!?:;\"'"
+
+
+def word_frequencies(text: str) -> dict[str, int]:
+    """Laske, kuinka monta kertaa kukin sana esiintyy tekstissä.
+
+    Teksti käsitellään ensin `normalize_whitespace`-funktiolla ja jaetaan välilyönneistä.
+    Sanat muutetaan pienaakkosiksi ja niiden alusta ja lopusta poistetaan välimerkit
+    `.,!?:;"'`; sanan keskellä olevia välimerkkejä ei poisteta. Tyhjäksi jäävät sanat
+    ohitetaan, joten tyhjä teksti ja pelkät välimerkit palauttavat `{}`.
+    """
+    counts: dict[str, int] = {}
+    for raw in normalize_whitespace(text).split(" "):
+        word = raw.lower().strip(_EDGE_PUNCT)
+        if word:
+            counts[word] = counts.get(word, 0) + 1
+    return counts
