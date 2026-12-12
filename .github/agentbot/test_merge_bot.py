@@ -1364,5 +1364,235 @@ class TestMain(unittest.TestCase):
         self.assertEqual(cfg["vahti_allow"], ("renovate[bot]",))
 
 
+
+# ------------------------------------------------------------------ Codex-portti
+
+SHA = "a" * 40
+OLD = "b" * 40
+
+
+def codex_body(sha=SHA, status="completed", anyf=False, unresolved=False):
+    state = {"code_review": {"commit_sha": sha, "has_any_findings": anyf,
+                             "has_unresolved_findings": unresolved, "status": status},
+             "security_review": {"commit_sha": None, "status": None}}
+    return "<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 " + json.dumps(state) + " -->\nteksti"
+
+
+def node(body, author="chatgpt-codex-connector", editor=None, edits=(), total=None):
+    return {"author": {"login": author}, "body": body,
+            "editor": {"login": editor} if editor else None,
+            "userContentEdits": {"totalCount": len(edits) if total is None else total,
+                                 "nodes": [{"editor": {"login": e}} for e in edits]}}
+
+
+def thread(resolved, by=None, author="chatgpt-codex-connector"):
+    return {"isResolved": resolved, "resolvedBy": {"login": by} if by else None,
+            "comments": {"nodes": [{"author": {"login": author}}]}}
+
+
+def gate(comments=(), threads=(), requested_at=None, now=10_000.0):
+    return mb.codex_gate(list(comments), list(threads), SHA, requested_at, now, "Vektori")[0]
+
+
+class TestCodexGate(unittest.TestCase):
+    def test_parse_state(self):
+        self.assertEqual(mb.parse_codex_state(codex_body(unresolved=True))["has_unresolved_findings"], True)
+        self.assertIsNone(mb.parse_codex_state("ei tilaa"))
+        self.assertIsNone(mb.parse_codex_state("<!-- codex-review-state:v1 {rikki} -->"))
+        self.assertIsNone(mb.parse_codex_state(None))
+
+    def test_clean_review_for_head_allows_merge(self):
+        edits = ("chatgpt-codex-connector", "chatgpt-codex-connector")
+        self.assertEqual(gate([node(codex_body(), editor="chatgpt-codex-connector", edits=edits)]), "clean")
+
+    def test_findings_block(self):
+        self.assertEqual(gate([node(codex_body(anyf=True, unresolved=True))]), "findings")
+
+    def test_running_waits(self):
+        self.assertEqual(gate([node(codex_body(status="running", unresolved=None))], requested_at=9_000.0), "wait")
+
+    def test_running_without_our_request_waits(self):
+        # Esim. omistajan oma pyyntö on käynnissä: ei pyydetä toista.
+        self.assertEqual(gate([node(codex_body(status="running", unresolved=None))]), "wait")
+
+    def test_running_too_long_times_out(self):
+        self.assertEqual(gate([node(codex_body(status="running", unresolved=None))], requested_at=0.0,
+                              now=mb.CODEX_TIMEOUT + 1.0), "timeout")
+
+    def test_no_state_requests_once_then_waits_then_times_out(self):
+        self.assertEqual(gate([]), "request")
+        self.assertEqual(gate([], requested_at=9_000.0), "wait")
+        self.assertEqual(gate([], requested_at=0.0, now=mb.CODEX_TIMEOUT + 1.0), "timeout")
+
+    def test_state_for_old_commit_does_not_count(self):
+        self.assertEqual(gate([node(codex_body(sha=OLD))]), "request")
+
+    def test_unclear_state_waits(self):
+        self.assertEqual(gate([node(codex_body(unresolved=None))]), "wait")
+
+    def test_forged_author_is_ignored(self):
+        # Agentti kirjoittaa oman "Codex-tilan": ei kelpaa, katselmointi pyydetään.
+        self.assertEqual(gate([node(codex_body(), author="vektori-agent")]), "request")
+
+    def test_codex_comment_edited_by_agent_is_tampered(self):
+        self.assertEqual(gate([node(codex_body(), editor="vektori-agent", edits=("vektori-agent",))]), "tampered")
+        self.assertEqual(gate([node(codex_body(), editor="chatgpt-codex-connector",
+                                    edits=("chatgpt-codex-connector", "vektori-agent"))]), "tampered")
+
+    def test_unseen_edits_are_not_trusted(self):
+        self.assertEqual(gate([node(codex_body(), editor="chatgpt-codex-connector",
+                                    edits=("chatgpt-codex-connector",), total=150)]), "tampered")
+
+    def test_tampering_with_old_state_also_blocks(self):
+        self.assertEqual(gate([node(codex_body(sha=OLD), editor="vektori-agent", edits=("vektori-agent",))]), "tampered")
+
+    def test_resolved_findings_need_owner(self):
+        c = [node(codex_body(anyf=True, unresolved=False))]
+        self.assertEqual(gate(c, [thread(True, by="vektori-agent")]), "findings")
+        self.assertEqual(gate(c, [thread(True, by="Vektori")]), "clean")
+        # Muiden kuin Codexin ketjut eivät vaikuta.
+        self.assertEqual(gate(c, [thread(True, by="vektori-agent", author="Vektori")]), "clean")
+
+    def test_incomplete_thread_list_fails_closed(self):
+        c = [node(codex_body(anyf=True, unresolved=False))]
+        self.assertEqual(mb.codex_gate(c, [thread(True, by="Vektori")], SHA, None, 1.0, "Vektori",
+                                       threads_complete=False)[0], "findings")
+        # Ilman löydöksiä ketjuilla ei ole merkitystä.
+        self.assertEqual(mb.codex_gate([node(codex_body())], [], SHA, None, 1.0, "Vektori",
+                                       threads_complete=False)[0], "clean")
+
+    def test_latest_completed_state_wins(self):
+        c = [node(codex_body(anyf=True, unresolved=True)), node(codex_body())]
+        self.assertEqual(gate(c), "clean")
+
+    def test_load_cfg_codex(self):
+        self.assertEqual(mb.load_cfg({}, {})["codex"], "off")
+        self.assertEqual(mb.load_cfg({"CODEX_REVIEW": "required"}, {})["codex"], "required")
+        # Kirjoitusvirhe ei saa ohittaa katselmointia.
+        self.assertEqual(mb.load_cfg({"CODEX_REVIEW": "requird"}, {})["codex"], "required")
+        self.assertEqual(mb.load_cfg({"CODEX_REQUEST_TOKEN": "x"}, {})["codex_token"], "x")
+
+
+class GraphGh(FakeGh):
+    def __init__(self, comments_nodes=(), threads=(), rest_comments=None, **kw):
+        super().__init__(comments=rest_comments or [], **kw)
+        self.nodes, self.threads, self.total = list(comments_nodes), list(threads), None
+
+    def graphql(self, query, **variables):
+        self.calls.append(("GRAPHQL", "graphql", variables))
+        return {"repository": {"pullRequest": {"comments": {"nodes": self.nodes},
+                                               "reviewThreads": {"totalCount": self.total if self.total is not None
+                                                                 else len(self.threads), "nodes": self.threads}}}}
+
+
+class TestCodexStep(unittest.TestCase):
+    CFG = dict(CFG, codex="required", codex_token="tok")
+
+    def test_clean_lets_merge_continue(self):
+        gh = GraphGh([node(codex_body())])
+        self.assertTrue(mb.codex_review_step(gh, pr(), self.CFG))
+        self.assertEqual(gh.posted("POST", "issues/5/comments"), [])
+
+    def test_request_writes_bot_marker_then_owner_comment(self):
+        gh = GraphGh()
+        sent = []
+        with mock.patch.object(mb, "Gh") as owner_cls:
+            owner_cls.return_value.request.side_effect = lambda *a, **k: (sent.append((a, k)), (201, {}, {}))[1]
+            self.assertFalse(mb.codex_review_step(gh, pr(), self.CFG))
+        owner_cls.assert_called_once_with("tok", "Vektori/agent-sandbox")
+        marker = gh.posted("POST", "issues/5/comments")[0][2]["body"]
+        self.assertTrue(marker.startswith(f"<!-- merge-bot:codex-request:{SHA} -->"))
+        self.assertEqual(sent[0][1]["body"], {"body": "@codex review"})
+
+    def test_existing_marker_waits_without_new_request(self):
+        rest = [{"user": {"login": "github-actions[bot]"}, "created_at": "2099-01-01T00:00:00Z",
+                 "body": f"<!-- merge-bot:codex-request:{SHA} -->\nPyydän"}]
+        gh = GraphGh(rest_comments=rest)
+        with mock.patch.object(mb, "Gh") as owner_cls:
+            self.assertFalse(mb.codex_review_step(gh, pr(), self.CFG))
+        owner_cls.assert_not_called()
+        self.assertEqual(gh.posted("POST", "issues/5/comments"), [])
+
+    def test_marker_by_someone_else_does_not_count(self):
+        rest = [{"user": {"login": "vektori-agent"}, "created_at": "2099-01-01T00:00:00Z",
+                 "body": f"<!-- merge-bot:codex-request:{SHA} -->"}]
+        gh = GraphGh(rest_comments=rest)
+        with mock.patch.object(mb, "Gh") as owner_cls:
+            owner_cls.return_value.request.return_value = (201, {}, {})
+            mb.codex_review_step(gh, pr(), self.CFG)
+        owner_cls.assert_called_once()
+
+    def test_missing_token_blocks_instead_of_merging(self):
+        gh = GraphGh()
+        with mock.patch.object(mb, "Gh") as owner_cls:
+            self.assertFalse(mb.codex_review_step(gh, pr(), dict(self.CFG, codex_token="")))
+        owner_cls.assert_not_called()
+        self.assertTrue(gh.posted("POST", "issues/5/labels"))
+        self.assertIn("CODEX_REQUEST_TOKEN puuttuu", gh.posted("POST", "issues/5/comments")[0][2]["body"])
+
+    def test_failed_request_blocks_with_status(self):
+        gh = GraphGh()
+        with mock.patch.object(mb, "Gh") as owner_cls:
+            owner_cls.return_value.request.return_value = (401, {"message": "Bad credentials"}, {})
+            mb.codex_review_step(gh, pr(), self.CFG)
+        bodies = [c[2]["body"] for c in gh.posted("POST", "issues/5/comments")]
+        self.assertTrue(any("HTTP 401" in b and "Bad credentials" in b for b in bodies))
+        self.assertTrue(gh.posted("POST", "issues/5/labels"))
+
+    def test_dry_run_only_comments(self):
+        gh = GraphGh()
+        with mock.patch.object(mb, "Gh") as owner_cls:
+            mb.codex_review_step(gh, pr(), dict(self.CFG, mode="dry-run"))
+        owner_cls.assert_not_called()
+        body = gh.posted("POST", "issues/5/comments")[0][2]["body"]
+        self.assertIn("dry-codex", body)
+        self.assertNotIn("codex-request", body)
+
+    def test_step_passes_thread_completeness(self):
+        gh = GraphGh([node(codex_body(anyf=True, unresolved=False))], [thread(True, by="Vektori")])
+        gh.total = 150
+        self.assertFalse(mb.codex_review_step(gh, pr(), self.CFG))
+        self.assertIn("yli 100", gh.posted("POST", "issues/5/comments")[0][2]["body"])
+        gh2 = GraphGh([node(codex_body(anyf=True, unresolved=False))], [thread(True, by="Vektori")])
+        self.assertTrue(mb.codex_review_step(gh2, pr(), self.CFG))
+
+    def test_findings_hand_over_to_owner_once(self):
+        gh = GraphGh([node(codex_body(anyf=True, unresolved=True))])
+        self.assertFalse(mb.codex_review_step(gh, pr(), self.CFG))
+        body = gh.posted("POST", "issues/5/comments")[0][2]["body"]
+        self.assertIn(f"<!-- merge-bot:codex-findings:{SHA} -->", body)
+        self.assertIn("agent-ready", body)
+        self.assertTrue(gh.posted("POST", "issues/5/labels"))
+
+    def test_process_pr_runs_gate_only_when_codex_required(self):
+        with mock.patch.object(mb, "evaluate", return_value=("merge", [])), \
+             mock.patch.object(mb, "pr_state", return_value=pr()), \
+             mock.patch.object(mb, "summarize_ci", return_value="success"), \
+             mock.patch.object(mb, "summarize_checks", return_value="success"), \
+             mock.patch.object(mb, "act") as act, \
+             mock.patch.object(mb, "codex_review_step", return_value=False) as step:
+            gh = FakeGh(responses={("GET", "actions/workflows/ci.yml/runs"): (200, {"workflow_runs": []}),
+                                   ("GET", f"commits/{SHA}/check-runs"): (200, {"check_runs": []})})
+            mb.process_pr(gh, 5, dict(CFG, codex="off"), False)
+            step.assert_not_called()
+            act.assert_called_once()
+            act.reset_mock()
+            mb.process_pr(gh, 5, dict(CFG, codex="required"), False)
+            step.assert_called_once()
+            act.assert_not_called()
+
+
+    def test_main_issue_comment_processes_only_that_pr(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump({"issue": {"number": 31, "pull_request": {}}, "repository": {"full_name": "Vektori/agent-sandbox"}}, f)
+        self.addCleanup(os.unlink, f.name)
+        env = {"GITHUB_EVENT_PATH": f.name, "GITHUB_EVENT_NAME": "issue_comment", "GH_TOKEN": "t",
+               "MERGE_BOT_MODE": "merge", "GITHUB_REPOSITORY": "Vektori/agent-sandbox"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(mb, "check_main"), \
+             mock.patch.object(mb, "process_all") as pa:
+            mb.main(["merge_bot.py"])
+        self.assertEqual(pa.call_args[0][2], 31)
+
+
 if __name__ == "__main__":
     unittest.main()
