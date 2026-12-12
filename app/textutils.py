@@ -108,14 +108,26 @@ def count_sentences(text: str) -> int:
     )
 
 
+def _is_accent_mark(char: str) -> bool:
+    """Onko merkki poistettava diakriittinen merkki (ei emojin tai variaatiovalitsin)."""
+    if not unicodedata.category(char).startswith("M"):
+        return False
+    if unicodedata.category(char) == "Me":  # esim. keycap U+20E3
+        return False
+    code = ord(char)
+    return not (0xFE00 <= code <= 0xFE0F or 0xE0100 <= code <= 0xE01EF)
+
+
 def strip_accents(text: str) -> str:
     """Poista kirjaimista diakriittiset merkit (esim. `é` → `e`, `ñ` → `n`, `ä` → `a`).
 
     Teksti hajotetaan NFD-muotoon, yhdistyvät merkit (Unicode-luokka M) poistetaan
     ja tulos yhdistetään takaisin NFC-muotoon, jotta esim. hangul-tavut säilyvät.
+    Emojien osina olevat merkit (variaatiovalitsimet U+FE00–FE0F ja ympäröivät
+    merkit kuten keycap U+20E3) säilytetään.
     Merkit, joilla ei ole diakriittistä merkkiä (numerot, välimerkit, emojit,
     kiinalaiset merkit), säilyvät ennallaan. Tyhjä merkkijono palauttaa `""`.
     """
     decomposed = unicodedata.normalize("NFD", text)
-    stripped = "".join(c for c in decomposed if not unicodedata.category(c).startswith("M"))
+    stripped = "".join(c for c in decomposed if not _is_accent_mark(c))
     return unicodedata.normalize("NFC", stripped)

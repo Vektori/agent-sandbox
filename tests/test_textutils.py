@@ -238,3 +238,8 @@ class TestStripAccents(unittest.TestCase):
 
     def test_non_decomposable_letters_unchanged(self):
         self.assertEqual(strip_accents("ßøæ"), "ßøæ")
+
+    def test_strip_accents_preserves_compound_emoji(self):
+        for emoji in ("1\ufe0f\u20e3", "\u2764\ufe0f", "\U0001f468\u200d\U0001f469"):
+            self.assertEqual(strip_accents(emoji), emoji)
+        self.assertEqual(strip_accents("é1\ufe0f\u20e3"), "e1\ufe0f\u20e3")
