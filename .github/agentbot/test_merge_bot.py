@@ -274,6 +274,14 @@ class TestAct(unittest.TestCase):
         self.assertEqual(gh.posted("POST", "issues/5/labels")[0][2], {"labels": ["automerged"]})
         self.assertEqual(gh.posted("POST", "ci.yml/dispatches")[0][2], {"ref": "main"})
 
+    def test_merge_removes_needs_human_label(self):
+        gh = FakeGh()
+        mb.act(gh, pr(labels=[{"name": "needs-human"}]), "merge", [], CFG)
+        self.assertTrue(gh.posted("DELETE", "issues/5/labels/needs-human"))
+        gh2 = FakeGh()
+        mb.act(gh2, pr(), "merge", [], CFG)
+        self.assertEqual(gh2.posted("DELETE", "issues/5/labels/needs-human"), [])
+
     def test_merge_failure_blocks_without_dispatch(self):
         gh = FakeGh({("PUT", "pulls/5/merge"): (405, {"message": "Repository rule violations found"})})
         mb.act(gh, pr(), "merge", [], CFG)
@@ -1531,13 +1539,25 @@ class TestCodexStep(unittest.TestCase):
         self.assertIn("CODEX_REQUEST_TOKEN puuttuu", gh.posted("POST", "issues/5/comments")[0][2]["body"])
 
     def test_failed_request_blocks_with_status(self):
-        gh = GraphGh()
+        gh = GraphGh(responses={("POST", "issues/5/comments"): (201, {"id": 77})})
+        with mock.patch.object(mb, "Gh") as owner_cls:
+            owner_cls.return_value.request.return_value = (
+                403, {"message": "Resource not accessible by personal access token"},
+                {"X-Accepted-GitHub-Permissions": "issues=write; pull_requests=write"})
+            mb.codex_review_step(gh, pr(), self.CFG)
+        bodies = [c[2]["body"] for c in gh.posted("POST", "issues/5/comments")]
+        self.assertTrue(any("HTTP 403" in b and "issues=write; pull_requests=write" in b for b in bodies))
+        self.assertTrue(gh.posted("POST", "issues/5/labels"))
+        # Merkki poistetaan, jotta seuraava ajo yrittää uudelleen.
+        self.assertEqual(gh.posted("DELETE", "issues/comments/77")[0][0], "DELETE")
+
+    def test_failed_request_without_marker_id_still_blocks(self):
+        gh = GraphGh(responses={("POST", "issues/5/comments"): (201, {})})
         with mock.patch.object(mb, "Gh") as owner_cls:
             owner_cls.return_value.request.return_value = (401, {"message": "Bad credentials"}, {})
             mb.codex_review_step(gh, pr(), self.CFG)
-        bodies = [c[2]["body"] for c in gh.posted("POST", "issues/5/comments")]
-        self.assertTrue(any("HTTP 401" in b and "Bad credentials" in b for b in bodies))
-        self.assertTrue(gh.posted("POST", "issues/5/labels"))
+        self.assertEqual(gh.posted("DELETE", "issues/comments/"), [])
+        self.assertTrue(any("HTTP 401" in c[2]["body"] for c in gh.posted("POST", "issues/5/comments")))
 
     def test_dry_run_only_comments(self):
         gh = GraphGh()
