@@ -50,3 +50,12 @@ def truncate(text: str, n: int) -> str:
     if n == 0:
         return ""
     return text[: n - 1] + "…"
+
+
+def normalize_whitespace(text: str) -> str:
+    """Korvaa jokainen tyhjämerkkijakso yhdellä välilyönnillä ja poista tyhjämerkit alusta ja lopusta.
+
+    Tyhjämerkkejä ovat välilyönti, tabulaattori, rivinvaihdot ja Unicoden tyhjämerkit
+    (esim. sitova välilyönti U+00A0). Muut merkit, myös ääkköset, säilyvät ennallaan.
+    """
+    return " ".join(text.split())
