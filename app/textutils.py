@@ -90,3 +90,19 @@ def reading_time(text: str, wpm: int = 200) -> int:
     if wpm <= 0:
         raise ValueError("wpm on oltava positiivinen")
     return math.ceil(word_count(text) / wpm)
+
+
+_SENTENCE_END = re.compile(r"[.!?]+")
+
+
+def count_sentences(text: str) -> int:
+    """Laske tekstin virkkeet.
+
+    Virke päättyy merkkiin `.`, `!` tai `?`; peräkkäiset päätemerkit (`?!`, `...`)
+    lasketaan yhdeksi päätteeksi. Viimeinen virke lasketaan, vaikka päätemerkki
+    puuttuisi. Virkkeessä on oltava vähintään yksi kirjain tai numero, joten tyhjä
+    teksti, pelkät tyhjämerkit ja pelkät välimerkit palauttavat 0.
+    """
+    return sum(
+        1 for part in _SENTENCE_END.split(text) if any(c.isalnum() for c in part)
+    )
