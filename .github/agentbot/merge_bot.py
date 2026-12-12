@@ -13,6 +13,13 @@ Tila (repomuuttuja MERGE_BOT_MODE):
 
 GITHUB_TOKENin tekemät pushit ja mergeet eivät käynnistä push- tai pull_request-workflow'ta,
 joten botti käynnistää CI:n itse workflow_dispatchilla (sallittu GITHUB_TOKENille).
+
+Codex-katselmointi (repomuuttuja CODEX_REVIEW = off | required):
+  required  merge vasta, kun Codexin katselmointi samalle commitille on valmis eikä siinä ole
+            ratkaisemattomia löydöksiä. Codex ei hyväksy botin pyyntöä, joten `@codex review`
+            kirjoitetaan omistajan tokenilla (CODEX_REQUEST_TOKEN, vain tämän repon PR:t).
+            Löydökset, aikaraja ja muokattu tila ohjaavat PR:n omistajalle: korjausajon
+            käynnistää omistaja (agent-ready). Botti ei käynnistä agenttia.
 """
 
 from __future__ import annotations
@@ -21,6 +28,7 @@ import fnmatch
 import json
 import os
 import posixpath
+import re
 import subprocess
 import sys
 import time
@@ -40,6 +48,11 @@ MARK_VAHTI_ISSUE = "<!-- merge-bot:vahti -->"
 BOT_LOGIN = "github-actions[bot]"
 BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
 ZERO_SHA = "0" * 40
+# Codex: REST-login päättyy [bot], GraphQL-login ei.
+CODEX_LOGINS = {"chatgpt-codex-connector", "chatgpt-codex-connector[bot]"}
+CODEX_STATE_RE = re.compile(r"<!-- codex-review-state:v1 (\{.*?\}) -->", re.S)
+CODEX_REQUEST_BODY = "@codex review"
+CODEX_TIMEOUT = 30 * 60      # pyynnöstä valmiiseen katselmointiin
 
 # Polut, joita agentin PR ei saa muuttaa ilman omistajaa. Kuvio ilman kauttaviivaa
 # verrataan tiedoston nimeen missä tahansa kansiossa, kauttaviivallinen koko polkuun
@@ -199,6 +212,72 @@ def vahti_alarm(event, cfg) -> bool:
     return not sender or sender not in allowed
 
 
+def parse_codex_state(body):
+    """Codexin yhteenvetokommentin konekielinen tila: code_review-osa tai None."""
+    m = CODEX_STATE_RE.search(body or "")
+    if not m:
+        return None
+    try:
+        review = (json.loads(m.group(1)).get("code_review") or {})
+    except (ValueError, AttributeError):
+        return None
+    return review if isinstance(review, dict) else None
+
+
+def codex_comment_trusted(node) -> bool:
+    """Kirjoittiko kommentin Codex, ja onko sitä muokannut vain Codex? Repon write-oikeudella voi
+    muokata kenen tahansa kommenttia, joten tekijä ei yksin riitä."""
+    if ((node.get("author") or {}).get("login")) not in CODEX_LOGINS:
+        return False
+    editor = (node.get("editor") or {}).get("login")
+    if editor is not None and editor not in CODEX_LOGINS:
+        return False
+    edits = node.get("userContentEdits") or {}
+    nodes = edits.get("nodes") or []
+    if int(edits.get("totalCount") or 0) > len(nodes):
+        return False   # kaikkia muokkauksia ei nähty
+    return all(((e.get("editor") or {}).get("login")) in CODEX_LOGINS for e in nodes)
+
+
+def codex_gate(comments, threads, sha, requested_at, now, owner, timeout=CODEX_TIMEOUT):
+    """Codex-portti, kun muut mergen ehdot täyttyvät. comments ja threads ovat GraphQL-solmuja.
+
+    Palauttaa (tulos, syy): clean | request | wait | findings | timeout | tampered.
+    """
+    states = []
+    for node in comments or []:
+        if ((node.get("author") or {}).get("login")) not in CODEX_LOGINS:
+            continue
+        state = parse_codex_state(node.get("body"))
+        if state is None:
+            continue
+        if not codex_comment_trusted(node):
+            return "tampered", "Codexin tilakommenttia on muokannut joku muu kuin Codex"
+        if state.get("commit_sha") == sha:
+            states.append(state)
+    done = [st for st in states if st.get("status") == "completed"]
+    if done:
+        st = done[-1]
+        if st.get("has_unresolved_findings") is True:
+            return "findings", "Codexin katselmoinnissa on ratkaisemattomia löydöksiä"
+        if st.get("has_unresolved_findings") is not False:
+            return "wait", "Codexin tila on epäselvä"
+        if st.get("has_any_findings"):
+            # Löydökset on merkitty ratkaistuiksi ilman uutta committia: vain omistaja saa ohittaa ne.
+            for t in threads or []:
+                first = (((t.get("comments") or {}).get("nodes") or [{}])[0].get("author") or {}).get("login")
+                if first in CODEX_LOGINS and t.get("isResolved") and \
+                        ((t.get("resolvedBy") or {}).get("login")) != owner:
+                    return "findings", "Codexin löydöksen on merkinnyt ratkaistuksi joku muu kuin omistaja"
+        return "clean", "Codexin katselmointi on valmis eikä siinä ole ratkaisemattomia löydöksiä"
+    if requested_at is None:
+        return ("wait", "Codexin katselmointi on käynnissä") if states else \
+               ("request", "Codexin katselmointia ei ole pyydetty tälle commitille")
+    if now - requested_at > timeout:
+        return "timeout", f"Codexin katselmointi ei valmistunut {timeout // 60} minuutissa"
+    return "wait", "Codexin katselmointi on pyydetty"
+
+
 def already_commented(comments, marker) -> bool:
     """Onko botti jo kirjoittanut kommentin tällä merkillä? Muiden kommentit eivät kelpaa."""
     return any((c.get("user") or {}).get("login") == BOT_LOGIN and marker in (c.get("body") or "")
@@ -212,8 +291,12 @@ def load_cfg(env, event) -> dict:
         max_lines = 300
     repo_info = event.get("repository") or {}
     mode = (env.get("MERGE_BOT_MODE") or "dry-run").strip()
+    codex = (env.get("CODEX_REVIEW") or "off").strip()
     return {
         "mode": mode if mode in ("off", "dry-run", "merge") else "dry-run",
+        # Tuntematon arvo tulkitaan required-tilaksi: kirjoitusvirhe ei saa ohittaa katselmointia.
+        "codex": "off" if codex == "off" else "required",
+        "codex_token": env.get("CODEX_REQUEST_TOKEN") or "",
         "agent_login": (env.get("AGENT_LOGIN") or "vektori-agent").strip(),
         "owner": ((repo_info.get("owner") or {}).get("login") or env.get("GITHUB_REPOSITORY_OWNER") or "").strip(),
         "vahti_allow": parse_patterns(env.get("VAHTI_ALLOW")),
@@ -276,6 +359,12 @@ class Gh:
             items.extend(data[key] if key else data)
             url, params = _next_link(headers.get("Link")), None
         return items
+
+    def graphql(self, query, **variables):
+        status, data, _ = self.request("POST", f"{API}/graphql", body={"query": query, "variables": variables})
+        if status >= 300 or not isinstance(data, dict) or data.get("errors"):
+            raise GhError(f"GraphQL: HTTP {status}: {str((data or {}).get('errors', data))[:300]}")
+        return data["data"]
 
     def call(self, method, path, body=None, ok=(200, 201, 202, 204)):
         status, data, _ = self.request(method, path, body=body)
@@ -365,7 +454,81 @@ def process_pr(gh, number, cfg, broken):
     if action == "wait":
         notify_wait(gh, view, ci, checks, broken)
         return
+    if action == "merge" and cfg.get("codex") == "required" and not codex_review_step(gh, view, cfg):
+        return
     act(gh, view, action, reasons, cfg)
+
+
+CODEX_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      comments(last: 100) {
+        nodes { author { login } body editor { login }
+                userContentEdits(first: 100) { totalCount nodes { editor { login } } } }
+      }
+      reviewThreads(first: 100) {
+        nodes { isResolved resolvedBy { login } comments(first: 1) { nodes { author { login } } } }
+      }
+    }
+  }
+}
+"""
+
+
+def codex_review_step(gh, pr, cfg):
+    """Codex-portti mergen edessä. Palauttaa True, jos merge saa jatkua."""
+    number, sha = pr["number"], pr["head"]["sha"]
+    owner_name, repo_name = cfg["repo"].split("/", 1)
+    data = gh.graphql(CODEX_QUERY, owner=owner_name, name=repo_name, number=number)
+    node = data["repository"]["pullRequest"]
+    marker = f"<!-- merge-bot:codex-request:{sha} -->"
+    requested = [c for c in gh.paginate(f"issues/{number}/comments")
+                 if (c.get("user") or {}).get("login") == BOT_LOGIN and marker in (c.get("body") or "")]
+    requested_at = _epoch(requested[0]["created_at"]) if requested else None
+    result, reason = codex_gate(node["comments"]["nodes"], node["reviewThreads"]["nodes"], sha,
+                                requested_at, time.time(), cfg["owner"])
+    log(f"PR #{number} ({sha[:7]}): Codex {result}: {reason}")
+    if result == "clean":
+        return True
+    if result == "request":
+        request_codex(gh, pr, cfg, marker)
+    elif result in ("findings", "timeout", "tampered"):
+        texts = {
+            "findings": "**Codex löysi korjattavaa.** Lue Codexin katselmointi. Korjausajo: lisää `agent-ready` "
+                        "tämän PR:n issueen, jolloin agentti jatkaa tätä PR:ää ja käsittelee löydökset. "
+                        "Jos löydös on mielestäsi väärä, merkitse ketju ratkaistuksi: botti hyväksyy vain sinun ratkaisusi.",
+            "timeout": "**Codexin katselmointi ei valmistunut.** Codexin kiintiö on ehkä lopussa. "
+                       "Kirjoita `@codex review` uudelleen tai mergeä itse.",
+            "tampered": "**Codexin tilakommenttia on muokannut joku muu kuin Codex.** Merge vaatii omistajan.",
+        }
+        block_once(gh, number, f"<!-- merge-bot:codex-{result}:{sha} -->",
+                   f"{texts[result]}\n\n{reason} (commit `{sha[:7]}`).")
+    return False
+
+
+def request_codex(gh, pr, cfg, marker):
+    """Pyytää Codexin katselmoinnin kerran per commit. Botin merkki kirjoitetaan ensin, jotta pyyntö
+    lähtee enintään kerran ja aikaraja lasketaan siitä."""
+    number, sha = pr["number"], pr["head"]["sha"]
+    if cfg["mode"] != "merge":
+        comment_once(gh, number, f"<!-- merge-bot:dry-codex:{sha} -->",
+                     f"dry-run: muut ehdot täyttyvät commitille `{sha[:7]}`. Merge-tilassa pyytäisin Codexin katselmoinnin.")
+        return
+    if not cfg.get("codex_token"):
+        block_once(gh, number, f"<!-- merge-bot:codex-token:{sha} -->",
+                   "**Codex-katselmointi on pakollinen (CODEX_REVIEW), mutta CODEX_REQUEST_TOKEN puuttuu.** "
+                   "Tallenna token environmentiin `routine` tai aseta CODEX_REVIEW=off.")
+        return
+    gh.call("POST", f"issues/{number}/comments",
+            {"body": f"{marker}\nPyydän Codexin katselmoinnin commitille `{sha[:7]}` (omistajan tokenilla)."})
+    status, data, _ = Gh(cfg["codex_token"], cfg["repo"]).request(
+        "POST", f"issues/{number}/comments", body={"body": CODEX_REQUEST_BODY})
+    if status != 201:
+        msg = (data or {}).get("message", "") if isinstance(data, dict) else ""
+        block_once(gh, number, f"<!-- merge-bot:codex-token:{sha} -->",
+                   f"**Codexin katselmointipyyntö epäonnistui** (HTTP {status}: {msg[:200]}). "
+                   "CODEX_REQUEST_TOKEN on ehkä vanhentunut. Uusi token tai aseta CODEX_REVIEW=off.")
 
 
 def notify_wait(gh, pr, ci, checks, broken):
@@ -619,6 +782,8 @@ def main(argv) -> int:
     if name == "workflow_dispatch":
         raw = ((event.get("inputs") or {}).get("pr") or "").strip()
         only = int(raw) if raw.isascii() and raw.isdecimal() else None
+    elif name == "issue_comment":
+        only = (event.get("issue") or {}).get("number")   # Codexin kommentti: vain tämä PR
     process_all(gh, cfg, only)
     return 0
 
