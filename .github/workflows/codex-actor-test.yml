@@ -1,0 +1,17 @@
+# Väliaikainen testi: reagoiko Codex github-actions[bot]:n `@codex review` -kommenttiin?
+# Poistetaan testin jälkeen (PR suljetaan mergeämättä).
+name: codex-actor-test
+on:
+  pull_request:
+    types: [opened]
+permissions:
+  pull-requests: write
+  issues: write
+jobs:
+  ask:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pyydä Codexin katselmointi PR:ään 31
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/${{ github.repository }}/issues/31/comments" -f body='@codex review'
